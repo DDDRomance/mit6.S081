@@ -49,8 +49,8 @@ usertrap(void)
   
   // save user program counter.
   p->trapframe->epc = r_sepc();
-  
-  if(r_scause() == 8){
+  uint64 scause = r_scause();
+  if(scause == 8){
     // system call
 
     if(killed(p))
@@ -65,7 +65,28 @@ usertrap(void)
     intr_on();
 
     syscall();
-  } else if((which_dev = devintr()) != 0){
+    } else if (scause == 15){
+    uint64 fault_va = r_stval();
+    if (fault_va >= MAXVA)
+      setkilled(p);
+    else {
+      pte_t *pte = walk(p->pagetable, fault_va, 0);
+      if (pte == 0 || (*pte & PTE_COW) == 0)
+        setkilled(p);
+      else
+        copy_on_write (p->pagetable, fault_va);
+    }
+    // pte_t *pte = walk(p->pagetable, fault_va, 0);
+    // uint64 pa = PTE2PA (*pte);
+    // uint64 flags = PTE_FLAGS (*pte);
+    // flags &= ~PTE_COW;
+    // flags |= PTE_W;
+    // char *mem;
+    // if ((mem = kalloc()) == 0) panic("error: cannot kalloc");
+    // memmove (mem, (char *)pa, PGSIZE);
+    // mappages (p->pagetable, PGROUNDDOWN(fault_va), PGSIZE, (uint64)mem, flags);
+  }
+  else if((which_dev = devintr()) != 0){
     // ok
   } else {
     printf("usertrap(): unexpected scause %p pid=%d\n", r_scause(), p->pid);
@@ -75,7 +96,6 @@ usertrap(void)
 
   if(killed(p))
     exit(-1);
-
   // give up the CPU if this is a timer interrupt.
   if(which_dev == 2)
     yield();
