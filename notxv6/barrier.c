@@ -22,6 +22,8 @@ barrier_init(void)
   bstate.nthread = 0;
 }
 
+int rounddone;
+
 static void 
 barrier()
 {
@@ -29,8 +31,19 @@ barrier()
   //
   // Block until all threads have called barrier() and
   // then increment bstate.round.
-  //
-  
+  pthread_mutex_lock (&bstate.barrier_mutex);
+  bstate.nthread ++;
+  while (bstate.nthread < nthread && !rounddone){
+    pthread_cond_wait(&bstate.barrier_cond, &bstate.barrier_mutex);
+  }
+  pthread_cond_broadcast (&bstate.barrier_cond);
+  if (bstate.nthread == nthread) rounddone = 1;
+  bstate.nthread --;
+  if (bstate.nthread == 0){
+    rounddone = 0;
+    bstate.round ++;
+  }
+  pthread_mutex_unlock (&bstate.barrier_mutex);
 }
 
 static void *
@@ -41,8 +54,8 @@ thread(void *xa)
   int i;
 
   for (i = 0; i < 20000; i++) {
-    int t = bstate.round;
-    assert (i == t);
+    while (i != bstate.round) usleep (1);
+    assert (i == bstate.round);
     barrier();
     usleep(random() % 100);
   }

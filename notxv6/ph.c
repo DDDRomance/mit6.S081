@@ -17,7 +17,11 @@ struct entry *table[NBUCKET];
 int keys[NKEYS];
 int nthread = 1;
 
-
+pthread_mutex_t lock;
+void lockinit()
+{
+  pthread_mutex_init(&lock, NULL);
+}
 double
 now()
 {
@@ -29,11 +33,13 @@ now()
 static void 
 insert(int key, int value, struct entry **p, struct entry *n)
 {
+  // pthread_mutex_lock(&lock);
   struct entry *e = malloc(sizeof(struct entry));
   e->key = key;
   e->value = value;
   e->next = n;
   *p = e;
+  // pthread_mutex_unlock(&lock);
 }
 
 static 
@@ -48,11 +54,12 @@ void put(int key, int value)
       break;
   }
   if(e){
-    // update the existing key.
     e->value = value;
   } else {
     // the new is new.
+    pthread_mutex_lock(&lock);
     insert(key, value, &table[i], table[i]);
+    pthread_mutex_unlock(&lock);
   }
 
 }
@@ -67,13 +74,13 @@ get(int key)
   for (e = table[i]; e != 0; e = e->next) {
     if (e->key == key) break;
   }
-
   return e;
 }
 
 static void *
 put_thread(void *xa)
 {
+  // pthread_mutex_lock(&lock);
   int n = (int) (long) xa; // thread number
   int b = NKEYS/nthread;
 
@@ -81,12 +88,14 @@ put_thread(void *xa)
     put(keys[b*n + i], n);
   }
 
+  // pthread_mutex_unlock(&lock);
   return NULL;
 }
 
 static void *
 get_thread(void *xa)
 {
+  // pthread_mutex_lock(&lock);
   int n = (int) (long) xa; // thread number
   int missing = 0;
 
@@ -95,6 +104,7 @@ get_thread(void *xa)
     if (e == 0) missing++;
   }
   printf("%d: %d keys missing\n", n, missing);
+  // pthread_mutex_unlock(&lock);
   return NULL;
 }
 
@@ -104,7 +114,8 @@ main(int argc, char *argv[])
   pthread_t *tha;
   void *value;
   double t1, t0;
-
+          // 声明一个锁
+  lockinit(); // 初始化锁
 
   if (argc < 2) {
     fprintf(stderr, "Usage: %s nthreads\n", argv[0]);
