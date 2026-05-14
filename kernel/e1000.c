@@ -16,6 +16,7 @@ static struct mbuf *tx_mbufs[TX_RING_SIZE];
 static struct rx_desc rx_ring[RX_RING_SIZE] __attribute__((aligned(16)));
 static struct mbuf *rx_mbufs[RX_RING_SIZE];
 
+
 // remember where the e1000's registers live.
 static volatile uint32 *regs;
 
@@ -73,12 +74,16 @@ e1000_init(uint32 *xregs)
   for (int i = 0; i < 4096/32; i++)
     regs[E1000_MTA + i] = 0;
 
-  // transmitter control bits.
+    // transmitter control bits.
   regs[E1000_TCTL] = E1000_TCTL_EN |  // enable
     E1000_TCTL_PSP |                  // pad short packets
     (0x10 << E1000_TCTL_CT_SHIFT) |   // collision stuff
     (0x40 << E1000_TCTL_COLD_SHIFT);
   regs[E1000_TIPG] = 10 | (8<<10) | (6<<20); // inter-pkt gap
+
+  // set link up (after reset, link is down by default)
+  regs[E1000_CTL] |= E1000_CTL_SLU;
+  __sync_synchronize();
 
   // receiver control bits.
   regs[E1000_RCTL] = E1000_RCTL_EN | // enable receiver
@@ -102,7 +107,26 @@ e1000_transmit(struct mbuf *m)
   // the TX descriptor ring so that the e1000 sends it. Stash
   // a pointer so that it can be freed after sending.
   //
-  
+  acquire (&e1000_lock);
+  uint32 tx_idx = regs[E1000_TDT];
+
+  if ((tx_ring[tx_idx].status & E1000_TXD_STAT_DD) == 0){
+    release (&e1000_lock);
+    return -1;
+  }
+
+  if (tx_mbufs[tx_idx]) mbuffree (tx_mbufs[tx_idx]);
+
+    tx_ring[tx_idx].addr = (uint64)m->head;
+  tx_ring[tx_idx].length = m->len;
+  tx_ring[tx_idx].cmd = E1000_TXD_CMD_EOP | E1000_TXD_CMD_RS;
+  tx_ring[tx_idx].status = 0;
+  tx_mbufs[tx_idx] = m;
+
+  __sync_synchronize();
+
+  regs[E1000_TDT] = (tx_idx + 1) % TX_RING_SIZE;
+  release (&e1000_lock);
   return 0;
 }
 
@@ -115,6 +139,28 @@ e1000_recv(void)
   // Check for packets that have arrived from the e1000
   // Create and deliver an mbuf for each packet (using net_rx()).
   //
+    acquire (&e1000_lock);
+  uint32 rx_idx = (regs[E1000_RDT] + 1) % RX_RING_SIZE;
+  while (rx_ring[rx_idx].status & E1000_RXD_STAT_DD){
+    // Save the mbuf and set its length.
+    struct mbuf *m = rx_mbufs[rx_idx];
+    m->len = rx_ring[rx_idx].length;
+
+    rx_mbufs[rx_idx] = mbufalloc(0);
+    if (!rx_mbufs[rx_idx])
+      panic("e1000");
+    rx_ring[rx_idx].addr = (uint64)rx_mbufs[rx_idx]->head;
+    rx_ring[rx_idx].status = 0;
+
+    __sync_synchronize();
+    regs[E1000_RDT] = rx_idx;
+    release(&e1000_lock);
+    net_rx(m);
+    acquire(&e1000_lock);
+
+    rx_idx = (rx_idx + 1) % RX_RING_SIZE;
+  }
+  release (&e1000_lock);
 }
 
 void

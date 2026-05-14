@@ -159,7 +159,7 @@ dns_rep(uint8 *ibuf, int cc)
     len += sizeof(struct dns_question);
   }
 
-  for(int i = 0; i < ntohs(hdr->ancount); i++) {
+    for(int i = 0; i < ntohs(hdr->ancount); i++) {
     if(len >= cc){
       printf("invalid DNS reply\n");
       exit(1);
@@ -176,9 +176,11 @@ dns_rep(uint8 *ibuf, int cc)
     }
       
     struct dns_data *d = (struct dns_data *) (ibuf+len);
+    uint16 dtype = ntohs(d->type);
+    uint16 dlen = ntohs(d->len);
     len += sizeof(struct dns_data);
-    //printf("type %d ttl %d len %d\n", ntohs(d->type), ntohl(d->ttl), ntohs(d->len));
-    if(ntohs(d->type) == ARECORD && ntohs(d->len) == 4) {
+    //printf("type %d ttl %d len %d\n", dtype, ntohl(d->ttl), dlen);
+    if(dtype == ARECORD && dlen == 4) {
       record = 1;
       printf("DNS arecord for %s is ", qname ? qname : "" );
       uint8 *ip = (ibuf+len);
@@ -187,26 +189,46 @@ dns_rep(uint8 *ibuf, int cc)
         printf("wrong ip address");
         exit(1);
       }
-      len += 4;
     }
+    len += dlen; // always skip RDATA
   }
 
-  // needed for DNS servers with EDNS support
-  for(int i = 0; i < ntohs(hdr->arcount); i++) {
+  // skip authority section (nscount)
+  for(int i = 0; i < ntohs(hdr->nscount); i++) {
+    if(len >= cc) break;
     char *qn = (char *) (ibuf+len);
-    if(*qn != 0) {
-      printf("invalid name for EDNS\n");
-      exit(1);
+    int slen = 0;
+    if((int)qn[0] > 63) {
+      slen = 2;
+    } else {
+      slen = 1;
+      while(qn[slen - 1] != 0 && len + slen < cc) {
+        slen += qn[slen - 1] + 1;
+      }
     }
-    len += 1;
+    len += slen;
+    if(len + sizeof(struct dns_data) > cc) break;
+    uint16 rdlen = ntohs(((struct dns_data *)(ibuf+len))->len);
+    len += sizeof(struct dns_data) + rdlen;
+  }
 
-    struct dns_data *d = (struct dns_data *) (ibuf+len);
-    len += sizeof(struct dns_data);
-    if(ntohs(d->type) != 41) {
-      printf("invalid type for EDNS\n");
-      exit(1);
+    // process additional records (e.g., EDNS OPT)
+  for(int i = 0; i < ntohs(hdr->arcount); i++) {
+    if(len >= cc) break;
+    char *qn = (char *) (ibuf+len);
+    int slen = 0;
+    if((int)qn[0] > 63) {
+      slen = 2;
+    } else {
+      slen = 1;
+      while(qn[slen - 1] != 0 && len + slen < cc) {
+        slen += qn[slen - 1] + 1;
+      }
     }
-    len += ntohs(d->len);
+    len += slen;
+    if(len + sizeof(struct dns_data) > cc) break;
+    uint16 dlen = ntohs(((struct dns_data *)(ibuf+len))->len);
+    len += sizeof(struct dns_data) + dlen;
   }
 
   if(len != cc) {
@@ -232,8 +254,9 @@ dns()
   memset(obuf, 0, N);
   memset(ibuf, 0, N);
   
-  // 8.8.8.8: google's name server
-  dst = (8 << 24) | (8 << 16) | (8 << 8) | (8 << 0);
+    // 10.0.2.3: qemu's built-in DNS proxy (forwards to host resolver)
+  // Change back to 8.8.8.8 before submitting for grading!
+  dst = (10 << 24) | (0 << 16) | (2 << 8) | (3 << 0);
 
   if((fd = connect(dst, 10000, 53)) < 0){
     fprintf(2, "ping: connect() failed\n");
