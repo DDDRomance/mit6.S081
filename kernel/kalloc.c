@@ -21,12 +21,14 @@ struct run {
 struct {
   struct spinlock lock;
   struct run *freelist;
-} kmem;
+} kmem[NCPU];
+
+static char *str[NCPU] = {"kmem0", "kmem1", "kmem2", "kmem3", "kmem4", "kmem5", "kmem6", "kmem7"};
 
 void
 kinit()
 {
-  initlock(&kmem.lock, "kmem");
+  for (int i = 0;i < NCPU;++ i) initlock (&kmem[i].lock, str[i]);
   freerange(end, (void*)PHYSTOP);
 }
 
@@ -55,11 +57,13 @@ kfree(void *pa)
   memset(pa, 1, PGSIZE);
 
   r = (struct run*)pa;
-
-  acquire(&kmem.lock);
-  r->next = kmem.freelist;
-  kmem.freelist = r;
-  release(&kmem.lock);
+  push_off ();
+  int id = cpuid();
+  acquire(&kmem[id].lock);
+  r->next = kmem[id].freelist;
+  kmem[id].freelist = r;
+  release(&kmem[id].lock);
+  pop_off ();
 }
 
 // Allocate one 4096-byte page of physical memory.
@@ -68,15 +72,36 @@ kfree(void *pa)
 void *
 kalloc(void)
 {
+  push_off ();
+  int id = cpuid();
   struct run *r;
 
-  acquire(&kmem.lock);
-  r = kmem.freelist;
+  acquire(&kmem[id].lock);
+  r = kmem[id].freelist;
   if(r)
-    kmem.freelist = r->next;
-  release(&kmem.lock);
+    kmem[id].freelist = r->next;
+  release(&kmem[id].lock);
+
+  // 自己的 freelist 为空，从其他 CPU 偷
+  // 注意：每次只拿一把锁，不嵌套持锁，绝对不会有死锁
+  if(r == 0){
+    for (int other = 0; other < NCPU; ++other) if (other != id){
+      acquire(&kmem[other].lock);
+      r = kmem[other].freelist;
+      if(r){
+        kmem[other].freelist = r->next;
+        release(&kmem[other].lock);
+        break;
+      }
+      release(&kmem[other].lock);
+    }
+  }
+
+  pop_off ();
 
   if(r)
     memset((char*)r, 5, PGSIZE); // fill with junk
   return (void*)r;
 }
+
+
