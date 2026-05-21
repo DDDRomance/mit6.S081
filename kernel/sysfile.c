@@ -357,6 +357,34 @@ sys_open(void)
     f->off = 0;
   }
   f->ip = ip;
+  if (ip->type == T_SYMLINK && !(omode & O_NOFOLLOW)){
+    for (int dep = 0;dep < 10;++ dep)
+      if (ip->type == T_SYMLINK && !(omode & O_NOFOLLOW)){
+        char dpath[MAXPATH];
+        struct inode *dp;
+        readi (ip, 0, (uint64)dpath, 0, MAXPATH);
+        dp = namei (dpath);
+        if (dp == 0){
+          myproc()->ofile[fd] = 0;
+          fileclose (f);
+          iunlock (ip);
+          end_op();
+          return -1;
+        }
+        ilock (dp);
+        iunlockput (ip);
+        f->ip = dp;
+        ip = dp;
+    }
+    else break;
+  }
+  if (ip->type == T_SYMLINK && !(omode & O_NOFOLLOW)){
+    myproc()->ofile[fd] = 0;
+    fileclose (f);
+    iunlock (ip);
+    end_op ();
+    return -1;
+  }
   f->readable = !(omode & O_WRONLY);
   f->writable = (omode & O_WRONLY) || (omode & O_RDWR);
 
@@ -501,5 +529,21 @@ sys_pipe(void)
     fileclose(wf);
     return -1;
   }
+  return 0;
+}
+
+uint64
+sys_symlink(void){
+  char target[MAXPATH], path[MAXPATH];
+  if (argstr (0, target, MAXPATH) < 0 || argstr (1, path, MAXPATH) < 0) return -1;
+  begin_op();
+  struct inode *ip;
+  if ((ip = create (path, T_SYMLINK, 0, 0)) == 0){
+    end_op();
+    return -1;
+  }
+  writei(ip, 0, (uint64)target, 0, MAXPATH);
+  iunlockput (ip);
+  end_op();
   return 0;
 }

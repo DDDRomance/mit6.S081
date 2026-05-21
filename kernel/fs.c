@@ -382,6 +382,7 @@ iunlockput(struct inode *ip)
 static uint
 bmap(struct inode *ip, uint bn)
 {
+  // printf ("%d\n",bn);
   uint addr, *a;
   struct buf *bp;
 
@@ -396,6 +397,7 @@ bmap(struct inode *ip, uint bn)
   }
   bn -= NDIRECT;
 
+  // printf ("part1: %d\n",bn);
   if(bn < NINDIRECT){
     // Load indirect block, allocating if necessary.
     if((addr = ip->addrs[NDIRECT]) == 0){
@@ -417,6 +419,39 @@ bmap(struct inode *ip, uint bn)
     return addr;
   }
 
+  bn -= NINDIRECT;
+
+  if (bn < NINDIRECT * NINDIRECT){
+    int bn0 = bn / NINDIRECT, bn1 = bn % NINDIRECT;
+    // printf ("%d %d %d!!!!\n",bn,bn0,bn1);
+    if((addr = ip->addrs[NDIRECT + 1]) == 0){
+      addr = balloc(ip->dev);
+      if(addr == 0)
+        return 0;
+      ip->addrs[NDIRECT + 1] = addr;
+    }
+    bp = bread(ip->dev, addr);
+    a = (uint*)bp->data;
+    if ((addr = a[bn0]) == 0){
+      addr = balloc (ip->dev);
+      if (addr){
+        a[bn0] = addr;
+        log_write (bp);
+      }
+    }
+    brelse (bp);
+    bp = bread (ip->dev, addr);
+    a = (uint*)bp->data;
+    if ((addr = a[bn1]) == 0){
+      addr = balloc (ip->dev);
+      if (addr){
+        a[bn1] = addr;
+        log_write (bp);
+      }
+    }
+    brelse (bp);
+    return addr;
+  }
   panic("bmap: out of range");
 }
 
@@ -425,7 +460,7 @@ bmap(struct inode *ip, uint bn)
 void
 itrunc(struct inode *ip)
 {
-  int i, j;
+  int i, j, k;
   struct buf *bp;
   uint *a;
 
@@ -446,6 +481,24 @@ itrunc(struct inode *ip)
     brelse(bp);
     bfree(ip->dev, ip->addrs[NDIRECT]);
     ip->addrs[NDIRECT] = 0;
+  }
+
+  if (ip->addrs[NDIRECT+1]){
+    bp = bread(ip->dev, ip->addrs[NDIRECT + 1]);
+    a = (uint*)bp->data;
+    for (j = 0;j < NINDIRECT;++ j)
+      if (a[j]){
+        struct buf *sec_bp = bread (ip->dev, a[j]);
+        uint *b = (uint*)sec_bp->data;
+        for (k = 0;k < NINDIRECT;++ k) 
+          if (b[k])
+            bfree (ip->dev, b[k]);
+        brelse (sec_bp);
+        bfree (ip->dev, a[j]);
+      }
+    brelse (bp);
+    bfree (ip->dev, ip->addrs[NDIRECT+1]);
+    ip->addrs[NDIRECT+1]=0;
   }
 
   ip->size = 0;
