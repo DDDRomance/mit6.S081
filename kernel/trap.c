@@ -70,9 +70,9 @@ usertrap(void)
     // ok
   } else if(r_scause() == 13 || r_scause() == 15){
     uint64 va = r_stval();
-    if (!handle_mmap_fault(va)) panic ("fail to mmap");
-  } 
-  else {
+    if (!handle_mmap_fault(va))
+      setkilled(p);
+  } else {
     printf("usertrap(): unexpected scause %p pid=%d\n", r_scause(), p->pid);
     printf("            sepc=%p stval=%p\n", r_sepc(), r_stval());
     setkilled(p);
