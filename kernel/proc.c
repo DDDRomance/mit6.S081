@@ -5,6 +5,10 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "defs.h"
+#include "fcntl.h"
+#include "sleeplock.h"
+#include "fs.h"
+#include "file.h"
 
 struct cpu cpus[NCPU];
 
@@ -158,6 +162,7 @@ freeproc(struct proc *p)
   if(p->trapframe)
     kfree((void*)p->trapframe);
   p->trapframe = 0;
+  vma_cleanup(p);
   if(p->pagetable)
     proc_freepagetable(p->pagetable, p->sz);
   p->pagetable = 0;
@@ -308,6 +313,12 @@ fork(void)
       np->ofile[i] = filedup(p->ofile[i]);
   np->cwd = idup(p->cwd);
 
+  np->vmacnt = p->vmacnt;
+  for(i = 0;i < p->vmacnt;++ i){
+    np->ovma[i] = p->ovma[i];
+    filedup(np->ovma[i].ofile);
+  }
+
   safestrcpy(np->name, p->name, sizeof(p->name));
 
   pid = np->pid;
@@ -351,6 +362,30 @@ exit(int status)
   if(p == initproc)
     panic("init exiting");
 
+  for (int i = 0;i < p->vmacnt;++ i){
+    if (p->ovma[i].flags & MAP_SHARED){
+      for (uint64 va = p->ovma[i].addr; va < p->ovma[i].addr + p->ovma[i].length; va += PGSIZE){
+        pte_t *pte = walk(p->pagetable, va, 0);
+        if (pte == 0 || (*pte & PTE_V) == 0)
+          continue;
+        if ((*pte & PTE_D) == 0)
+          continue;
+        begin_op();
+        ilock(p->ovma[i].ofile->ip);
+        writei(p->ovma[i].ofile->ip, 1, va, p->ovma[i].offset + (va - p->ovma[i].addr), PGSIZE);
+        iunlock(p->ovma[i].ofile->ip);
+        end_op();
+      }
+    }
+    fileclose(p->ovma[i].ofile);
+    p->ovma[i].ofile = 0;
+  }
+
+  begin_op();
+  iput(p->cwd);
+  end_op();
+  p->cwd = 0;
+
   // Close all open files.
   for(int fd = 0; fd < NOFILE; fd++){
     if(p->ofile[fd]){
@@ -360,20 +395,15 @@ exit(int status)
     }
   }
 
-  begin_op();
-  iput(p->cwd);
-  end_op();
-  p->cwd = 0;
+acquire(&wait_lock);
 
-  acquire(&wait_lock);
+// Give any children to init.
+reparent(p);
 
-  // Give any children to init.
-  reparent(p);
-
-  // Parent might be sleeping in wait().
-  wakeup(p->parent);
+// Parent might be sleeping in wait().
+wakeup(p->parent);
   
-  acquire(&p->lock);
+acquire(&p->lock);
 
   p->xstate = status;
   p->state = ZOMBIE;
